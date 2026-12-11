@@ -76,8 +76,6 @@ jobs:
           xcrun simctl bootstatus "$simulator" -b
           app="$IOS_OUTPUT/SimulatorBuild/Build/Products/Debug-iphonesimulator/ChloVoid.app"
           bundle_id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")"
-          xcrun simctl status_bar "$simulator" override --time '9:41' \
-            --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState unplugged --batteryLevel 100
           xcrun simctl install "$simulator" "$app"
           launch="$(xcrun simctl launch "$simulator" "$bundle_id")"
           printf '%s\n' "$launch"
