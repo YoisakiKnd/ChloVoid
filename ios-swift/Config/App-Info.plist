@@ -13,6 +13,8 @@
     <key>BGTaskSchedulerPermittedIdentifiers</key>
     <array><string>com.chlovoid.app.refresh</string></array>
     <key>UIBackgroundModes</key><array><string>fetch</string></array>
+    <key>UIApplicationSceneManifest</key>
+    <dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
     <key>UILaunchScreen</key><dict/>
     <key>NSLocalNetworkUsageDescription</key>
     <string>连接你在局域网运行的 ChloVoid 服务器，以同步笔记与树洞。</string>
