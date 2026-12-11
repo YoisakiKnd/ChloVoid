@@ -1,0 +1,114 @@
+name: iOS
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/ios.yml
+      - core-rust/**
+      - ios-swift/**
+  pull_request:
+    paths:
+      - .github/workflows/ios.yml
+      - core-rust/**
+      - ios-swift/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build with Xcode 26
+    runs-on: macos-26
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUST_VERSION: 1.99.0
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Check Xcode and install Rust targets
+        run: |
+          xcodebuild -version | tee "$RUNNER_TEMP/chlovoid-xcode-version"
+          grep -E '^Xcode 26([.]|$)' "$RUNNER_TEMP/chlovoid-xcode-version"
+          xcrun --sdk iphoneos --show-sdk-path
+          xcrun --sdk iphonesimulator --show-sdk-path
+          rustup toolchain install "$RUST_VERSION" --profile minimal \
+            --target aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+          {
+            printf 'RUSTUP_TOOLCHAIN=%s\n' "$RUST_VERSION"
+            printf 'CARGO_TARGET_DIR=%s/chlovoid-cargo-target\n' "$RUNNER_TEMP"
+            printf 'IOS_OUTPUT=%s/chlovoid-ios\n' "$RUNNER_TEMP"
+          } >> "$GITHUB_ENV"
+
+      - name: Test Rust core and build Swift package
+        run: |
+          cargo test --locked --manifest-path core-rust/Cargo.toml
+          ./core-rust/build-ios.sh
+
+      - name: Build simulator app and share extension
+        run: |
+          xcodebuild build -project ios-swift/ChloVoid.xcodeproj -scheme ChloVoid \
+            -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$IOS_OUTPUT/SimulatorBuild" \
+            ONLY_ACTIVE_ARCH=NO ARCHS=arm64 CODE_SIGNING_ALLOWED=NO
+          test -d "$IOS_OUTPUT/SimulatorBuild/Build/Products/Debug-iphonesimulator/ChloVoid.app/PlugIns/ChloVoidShare.appex"
+
+      - name: Launch on an iOS 26 simulator
+        run: |
+          simulator="$(xcrun simctl list devices available -j | jq -er '
+            [ .devices | to_entries[]
+              | select(.key | startswith("com.apple.CoreSimulator.SimRuntime.iOS-26-"))
+              | .key as $runtime | .value[]
+              | select(.name == "iPhone 17")
+              | {udid, version: ($runtime | split("-")[1:] | map(tonumber))} ]
+            | max_by(.version).udid
+          ')"
+          xcrun simctl bootstatus "$simulator" -b
+          app="$IOS_OUTPUT/SimulatorBuild/Build/Products/Debug-iphonesimulator/ChloVoid.app"
+          bundle_id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")"
+          xcrun simctl status_bar "$simulator" override --time '9:41' \
+            --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState unplugged --batteryLevel 100
+          xcrun simctl install "$simulator" "$app"
+          launch="$(xcrun simctl launch "$simulator" "$bundle_id")"
+          printf '%s\n' "$launch"
+          sleep 3
+          app_pid="${launch##* }"
+          [[ "$app_pid" =~ ^[0-9]+$ ]]
+          kill -0 "$app_pid"
+          mkdir -p "$IOS_OUTPUT/Artifacts"
+          xcrun simctl io "$simulator" screenshot "$IOS_OUTPUT/Artifacts/Launch-iOS26.png"
+
+      - name: Archive unsigned device app and package artifacts
+        run: |
+          xcodebuild archive -project ios-swift/ChloVoid.xcodeproj -scheme ChloVoid \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath "$IOS_OUTPUT/DeviceBuild" \
+            -archivePath "$IOS_OUTPUT/ChloVoid.xcarchive" CODE_SIGNING_ALLOWED=NO
+          device_app="$IOS_OUTPUT/ChloVoid.xcarchive/Products/Applications/ChloVoid.app"
+          test -d "$device_app/PlugIns/ChloVoidShare.appex"
+          mkdir -p "$IOS_OUTPUT/Payload"
+          ditto "$device_app" "$IOS_OUTPUT/Payload/ChloVoid.app"
+          ditto -c -k --keepParent "$IOS_OUTPUT/Payload" \
+            "$IOS_OUTPUT/Artifacts/ChloVoid-unsigned.ipa"
+          ditto -c -k --keepParent \
+            "$IOS_OUTPUT/SimulatorBuild/Build/Products/Debug-iphonesimulator/ChloVoid.app" \
+            "$IOS_OUTPUT/Artifacts/ChloVoid-Simulator-arm64.zip"
+          ditto -c -k --keepParent ios-swift/Frameworks \
+            "$IOS_OUTPUT/Artifacts/ChloVoidCore-SwiftPackage.zip"
+
+      - name: Upload iOS artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: ChloVoid-iOS
+          path: ${{ runner.temp }}/chlovoid-ios/Artifacts/*
+          if-no-files-found: error

@@ -1,0 +1,7 @@
+#include "Common.xcconfig"
+
+PRODUCT_NAME = ChloVoid
+PRODUCT_BUNDLE_IDENTIFIER = com.chlovoid.app
+INFOPLIST_FILE = Config/App-Info.plist
+CODE_SIGN_ENTITLEMENTS = Config/ChloVoid.entitlements
+LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/Frameworks

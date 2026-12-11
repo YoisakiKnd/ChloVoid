@@ -1,0 +1,11 @@
+/vault/
+/.chlovoid/
+/bin/
+/web-ui/node_modules/
+/web-ui/.svelte-kit/
+/web-ui/build/
+/core-rust/target/
+/desktop-rust/target/
+/ios-swift/Frameworks/
+.DS_Store
+/ios-swift/**/xcuserdata/

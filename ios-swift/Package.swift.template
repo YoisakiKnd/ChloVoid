@@ -1,0 +1,12 @@
+// swift-tools-version: 5.9
+import PackageDescription
+
+let package = Package(
+    name: "ChloVoidCore",
+    platforms: [.iOS(.v17)],
+    products: [.library(name: "ChloVoidCore", targets: ["ChloVoidCore"])],
+    targets: [
+        .binaryTarget(name: "ChloVoidCoreFFI", path: "ChloVoidCore.xcframework"),
+        .target(name: "ChloVoidCore", dependencies: ["ChloVoidCoreFFI"])
+    ]
+)

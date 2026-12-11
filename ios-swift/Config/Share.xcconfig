@@ -1,0 +1,9 @@
+#include "Common.xcconfig"
+
+PRODUCT_NAME = ChloVoidShare
+PRODUCT_BUNDLE_IDENTIFIER = com.chlovoid.app.share
+INFOPLIST_FILE = Config/Share-Info.plist
+CODE_SIGN_ENTITLEMENTS = Config/ChloVoid.entitlements
+APPLICATION_EXTENSION_API_ONLY = YES
+SKIP_INSTALL = YES
+LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/Frameworks @executable_path/../../Frameworks
