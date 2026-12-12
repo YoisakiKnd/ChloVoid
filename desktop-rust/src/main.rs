@@ -74,6 +74,7 @@ enum Msg {
     Vim,
     Normal(bool),
     Diff,
+    Page(usize),
     Quit,
     Ignore,
     Toggle(String),
@@ -95,6 +96,9 @@ struct Desk {
     base: String,
     content: text_editor::Content,
     preview: Vec<markdown::Item>,
+    pages: Vec<std::ops::Range<usize>>,
+    preview_page: usize,
+    metadata: Option<serde_yaml::Value>,
     query: String,
     palette: bool,
     memo: String,
@@ -157,6 +161,9 @@ impl Desk {
             base: String::new(),
             content: text_editor::Content::new(),
             preview: vec![],
+            pages: vec![],
+            preview_page: 0,
+            metadata: None,
             query: String::new(),
             palette: false,
             memo,
@@ -217,8 +224,12 @@ impl Desk {
         Ok(())
     }
     fn render(&mut self, body: &str) {
-        let source = files::frontmatter(body).map(|(_, v)| v).unwrap_or(body);
-        self.preview = markdown::parse(source).collect();
+        let parsed = files::frontmatter(body);
+        let source = parsed.as_ref().map(|(_, v)| *v).unwrap_or(body);
+        self.metadata = parsed.map(|(fields, _)| fields);
+        self.pages = files::pages(source);
+        self.preview_page = self.preview_page.min(self.pages.len() - 1);
+        self.preview = markdown::parse(&source[self.pages[self.preview_page].clone()]).collect();
     }
     fn open(&mut self, path: String) -> Result<(), String> {
         self.persist()?;
@@ -251,6 +262,7 @@ impl Desk {
         self.path = path;
         self.base = base;
         self.content = text_editor::Content::with_text(&body);
+        self.preview_page = 0;
         self.render(&body);
         self.palette = false;
         self.dirty = dirty;
@@ -406,8 +418,18 @@ impl Desk {
                 }
                 self.content.perform(a)
             }
+            Msg::Page(page) => {
+                self.preview_page = page;
+                self.render(&self.content.text());
+            }
             Msg::Meta(k, v) => {
                 let body = files::change(&self.content.text(), k, &v).ok_or("YAML 格式无效")?;
+                self.metadata = files::frontmatter(&body).map(|(m, _)| m);
+                if k == "tags" {
+                    if let Some(m) = &mut self.metadata {
+                        m["tags"] = serde_yaml::Value::String(v)
+                    }
+                }
                 self.content = text_editor::Content::with_text(&body);
                 self.dirty = true;
                 self.refresh = Some(Instant::now());
@@ -678,7 +700,7 @@ impl Desk {
                     area = area.push(button("Git · 对比 HEAD~1").on_press(Msg::Diff))
                 }
                 if self.path.starts_with("blog/")
-                    && let Some((meta, _)) = files::frontmatter(&self.content.text())
+                    && let Some(meta) = &self.metadata
                 {
                     let tags = meta["tags"]
                         .as_sequence()
@@ -693,13 +715,28 @@ impl Desk {
                                 .on_input(|s| Msg::Meta("title", s)),
                             text_input("日期", meta["date"].as_str().unwrap_or(""))
                                 .on_input(|s| Msg::Meta("date", s)),
-                            text_input("标签", &tags).on_input(|s| Msg::Meta("tags", s)),
+                            text_input("标签", meta["tags"].as_str().unwrap_or(&tags))
+                                .on_input(|s| Msg::Meta("tags", s)),
                             checkbox("草稿", meta["draft"].as_bool().unwrap_or(false))
                                 .on_toggle(|v| Msg::Meta("draft", v.to_string()))
                         ]
                         .spacing(8),
                     )
                 }
+            }
+            if !self.zen && self.pages.len() > 1 {
+                let page = self.preview_page;
+                area = area.push(
+                    row![
+                        text(format!("分段预览  {} / {}", page + 1, self.pages.len())),
+                        button("上一段").on_press_maybe(page.checked_sub(1).map(Msg::Page)),
+                        button("下一段").on_press_maybe(
+                            (page + 1 < self.pages.len()).then_some(Msg::Page(page + 1))
+                        )
+                    ]
+                    .spacing(10)
+                    .align_y(iced::Center),
+                );
             }
             let editor = text_editor(&self.content)
                 .padding(14)

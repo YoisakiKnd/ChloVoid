@@ -44,7 +44,8 @@ recovery: server
 	python3 tests/recovery.py
 
 package: linux-arm64
-	cd bin && tar -czf chlovoid-server-linux-arm64.tar.gz chlovoid-server-linux-arm64
+	bash deploy/package.sh linux arm64
+	bash deploy/package.sh linux amd64
 
 .PHONY: bench
 bench: server

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"path"
 	"regexp"
@@ -16,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"chlovoid/server/internal/index"
@@ -53,6 +55,9 @@ func (a *API) Routes(token string, web fs.FS) *echo.Echo {
 	e := echo.New()
 	e.HideBanner = true
 	e.HidePort = true
+	e.Use(observability)
+	e.GET("/healthz", health)
+	e.GET("/readyz", a.ready)
 	e.HTTPErrorHandler = func(err error, c echo.Context) {
 		if c.Response().Committed {
 			return
@@ -61,6 +66,8 @@ func (a *API) Routes(token string, web fs.FS) *echo.Echo {
 		var httpErr *echo.HTTPError
 		var tooLarge *http.MaxBytesError
 		switch {
+		case errors.Is(err, syscall.ENOSPC):
+			code, message = 507, "storage full"
 		case errors.As(err, &tooLarge):
 			code, message = 413, "request too large"
 		case errors.As(err, &httpErr):
@@ -71,7 +78,7 @@ func (a *API) Routes(token string, web fs.FS) *echo.Echo {
 		case errors.Is(err, fs.ErrNotExist):
 			code, message = http.StatusNotFound, "file not found"
 		default:
-			e.Logger.Error(err)
+			slog.Error("request failed", "type", fmt.Sprintf("%T", err))
 		}
 		_ = c.JSON(code, echo.Map{"error": message})
 	}

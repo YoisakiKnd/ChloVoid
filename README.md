@@ -2,6 +2,16 @@
 
 个人本地优先 Markdown 笔记与树洞。服务端直接读写 Markdown 文件，使用 SQLite 维护可重建的搜索和同步索引。
 
+## 部署与验证
+
+[部署、升级、备份和回滚说明](deploy/OPERATIONS.md) · [发布构建](https://github.com/YoisakiKnd/ChloVoid/actions/workflows/release.yml) · [iOS 构建](https://github.com/YoisakiKnd/ChloVoid/actions/workflows/ios.yml)
+
+- Linux 发布包内含独立服务、校验和、systemd 安装与离线恢复脚本。解压后校验，再执行 `sudo ./install.sh`。本地编译可用 `make package`。
+- Docker Compose 使用仓库内已压缩的网页，先配置并妥善保存 `CHLOVOID_TOKEN`，再执行 `docker compose up -d --build`。仅映射到 127.0.0.1:8080。数据保存在命名卷的 /data/vault 和 /data/state 下。精简镜像不带 Git、Python 和 Shell，使用 Git 备份或发布时建议用系统服务。不要使用会删除数据卷的卸载命令。
+- 默认只接受一个服务进程写入同一个库。每次写入及时更新相关文件的索引，fsnotify 合并外部文件事件，每 5 分钟核对目录元数据。同步每页最多 64 条，约 4 MiB 的变更预算，单条较大时单独发送。使用游标时请持续处理 has_more 和 reset。
+- `make recovery` 测试强制终止、并发冲突、备份恢复和游标重置。`make bench` 在临时目录测空库和 6,000 条合成记录的建库、重启、内存和延迟，依赖 Python 3.10+ 与 ps。首次建库耗时和日常热启动应分别比较。
+- Release 工作流对 main 和拉取请求执行测试并生成服务端、桌面端产物。推送 v 开头的版本标签时会生成 GitHub Release 草稿。iOS 产物单独构建，签名与真机验收独立进行。
+
 ## 运行服务端
 
 ```sh
@@ -75,7 +85,7 @@ iOS 26 使用系统 Liquid Glass 标签栏、工具栏和底部快捷输入栏�
 
 ### GitHub Actions
 
-`iOS` 工作流在 iOS 或 Rust 核心源码变更时运行，也可在 Actions 页面手动触发。它使用 GitHub 托管的 macOS 26 运行器和 Xcode 26，构建并启动模拟器应用，验证分享扩展和小组件已随包构建。
+`iOS` 工作流在 iOS 或 Rust 核心源码变更时运行，也可在 Actions 页面手动触发。它使用 GitHub 托管的 macOS 26 运行器和 Xcode 26，构建并启动模拟器应用，验证分享扩展和小组件已随包构建，并在隔离数据库中断网写入树洞、图片和笔记，重启后连接临时 Go 服务验收补传。
 
 `ChloVoid-iOS` 产物包含未签名的真机 IPA、ARM64 模拟器应用、带 XCFramework 和 Swift 绑定的本地包，以及 iOS 26 启动截图。真机 IPA 需要用自己的 Apple 开发团队重签应用、分享扩展和小组件扩展才能安装。
 
@@ -114,14 +124,14 @@ CHLOVOID_URL=http://127.0.0.1:8080 ./bin/chlovoid-desktop
 - `Cmd/Ctrl+K` 搜索文件并打开命令面板，`Cmd/Ctrl+N` 输入新的完整路径，`Cmd/Ctrl+S` 保存，`Cmd/Ctrl+W` 关闭标签，`Cmd/Ctrl+M` 打开树洞窗口。保存写入本机 Outbox，启动、保存和约每 40 秒尝试同步。
 - macOS 和 Windows 使用系统托盘与全局快捷键。默认 `Alt+Space`，可用 `CHLOVOID_HOTKEY=Control+Shift+Space` 改键。快捷键冲突时可用应用内按钮。点击托盘图标打开主窗口，主窗口的「退出」按钮结束进程。
 - `CHLOVOID_HOME` 指定缓存及草稿目录，默认 `.chlovoid/desktop`。重新打开同一路径会加载草稿。`CHLOVOID_MOUNT` 指向本地目录，挂载文档直接原地编辑，不加入同步队列。Git 对比显示工作区与 `HEAD~1` 的差异。拖入目录并确认导入则复制 Markdown 到同步工作区，跳过同名文件。
-- Vim 基础键位支持 `Esc`、`i`、`h/j/k/l`、`w/b` 和 `x`。Markdown 预览使用 Iced 原生控件，复杂图表和公式请用网页版预览。
+- Vim 基础键位支持 `Esc`、`i`、`h/j/k/l`、`w/b` 和 `x`。Markdown 预览使用 Iced 原生控件，大文件按约 48 KiB 分段显示，跨段代码块的样式可能中断，复杂图表和公式请用网页版预览。
 
 ## 网页写作与回顾
 
 - 树洞支持心情、收藏、置顶、引用串联、多选转项目笔记或博客。回顾面板按浏览器本地日期汇总全年记录、字数、常用词、标签、活跃时间与心情。点击日历格子查看当天内容，也可选择随机漫游或那年今日。
 - 文件树可在同一目录内拖拽文件排序。草稿、模板、收藏、置顶和排序保存在当前浏览器的站点存储中，断开令牌后仍会保留。共享设备上请使用独立浏览器配置，离开前清除站点数据。
 - 写作工具提供目录、反向链接、模板、表格插入、Frontmatter 字段、专注模式、字数、阅读时间和导出。使用 `[[文件名]]` 或 `[[projects/完整路径.md]]`。支持 Mermaid 代码块、KaTeX 数学公式、代码高亮和粘贴 PNG/JPEG 自动转 WebP。PDF 使用系统打印，HTML 导出使用基础 Markdown，附件为相对引用。
-- 通过 API 覆盖或删除笔记时，服务端将上一个版本另存到 `vault/.history/`。普通历史持续保留，回收站的快照保留 30 天。恢复时仍检查哈希。同名目标不会被直接覆盖。文件移动也会保留原路径的快照。外部编辑器的直接修改会更新索引，文件历史请配合 Git。冲突时在网页中逐段选择，合并后再次保存，副本留作备查。
+- 通过 API 覆盖或删除笔记时，服务端将上一个版本另存到 `vault/.history/`。普通历史默认持续保留，可选按时间清理，回收站的快照保留 30 天。恢复时仍检查哈希。同名目标不会被直接覆盖。文件移动也会保留原路径的快照。外部编辑器的直接修改会更新索引，文件历史请配合 Git。冲突时在网页中逐段选择，合并后再次保存，副本留作备查。
 - 新接口包括 `PUT /api/assets/*`、`GET /api/history?path=…`、`GET /api/history?trash=1`、`GET /api/links?path=…`、`POST /api/folders` 和 `POST /api/move`。历史列表带上 `id` 参数可取回正文。
 
 ## 选配服务

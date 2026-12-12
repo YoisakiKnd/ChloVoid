@@ -136,3 +136,32 @@ mod tests {
         fs::remove_file(dir).unwrap();
     }
 }
+
+// Windows bound Markdown layout work even for a single multi-megabyte paragraph.
+// Prefer breaking at blank lines, falling back to a UTF-8 boundary.
+pub fn pages(body: &str) -> Vec<std::ops::Range<usize>> {
+    const SIZE: usize = 48 * 1024;
+    let mut pages = Vec::new();
+    let mut start = 0;
+    while body.len() - start > SIZE {
+        let end = body.floor_char_boundary(start + SIZE);
+        let span = &body[start..end];
+        let n = span
+            .rfind("\n\n")
+            .filter(|&i| i > SIZE / 2)
+            .map_or(span.len(), |i| i + 2);
+        pages.push(start..start + n);
+        start += n;
+    }
+    pages.push(start..body.len());
+    pages
+}
+
+#[test]
+fn preview_covers_large_multibyte_source_without_loss() {
+    let body = "笔记🌱\n\n".repeat(160000);
+    let p = pages(&body);
+    assert!(p.len() > 20);
+    assert!(p.iter().all(|r| r.len() <= 48 * 1024));
+    assert_eq!(p.into_iter().map(|r| &body[r]).collect::<String>(), body);
+}

@@ -74,6 +74,10 @@ def main():
             "id": uuid, "body": "durable", "created_at": "2026-01-01T12:00:00Z"}}]}
         app = Instance(live)
         try:
+            locked = subprocess.run([SERVER, "-listen", "127.0.0.1:0", "-vault", live/"vault",
+                                     "-state", live/"other-state"], env={**os.environ,"CHLOVOID_TOKEN":app.token},
+                                    timeout=5,capture_output=True)
+            assert locked.returncode and b"vault already locked" in locked.stderr
             first = app.call("sync", body)
         finally:
             app.stop(True)
@@ -100,7 +104,7 @@ def main():
         subprocess.run([sys.executable, BACKUP, "restore", archive, restored],check=True)
         def hashes(root):
             return {f.relative_to(root):hashlib.sha256(f.read_bytes()).digest()
-                    for f in root.rglob("*") if f.is_file()}
+                    for f in root.rglob("*") if f.is_file() and f.name!=".chlovoid.lock"}
         assert hashes(live/"vault") == hashes(restored/"vault")
         app = Instance(restored)
         try:

@@ -1,6 +1,7 @@
 package index
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -243,4 +244,9 @@ func (i *Index) CheckDay(v *storage.Vault, name string) error {
 		return nil
 	}
 	return i.Update(v, name)
+}
+
+func (i *Index) Ready(ctx context.Context) bool {
+	var rev int64
+	return i.db.QueryRowContext(ctx, "SELECT revision FROM clock WHERE singleton=1").Scan(&rev) == nil
 }

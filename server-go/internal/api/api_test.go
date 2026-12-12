@@ -276,3 +276,22 @@ func TestInvalidAuthThrottledWithoutLockingOutOwner(t *testing.T) {
 	}
 	call(t, h, "GET", "/api/notes/tree", nil, 200)
 }
+
+func TestReadinessAndLiveEndpoints(t *testing.T) {
+	h, _, v := fixture(t)
+	probe := func(path string, want int) {
+		t.Helper()
+		r := httptest.NewRecorder()
+		h.ServeHTTP(r, httptest.NewRequest("GET", path, nil))
+		if r.Code != want || r.Body.Len() != 0 {
+			t.Fatalf("%s: %d %s", path, r.Code, r.Body.String())
+		}
+	}
+	probe("/healthz", 204)
+	probe("/readyz", 204)
+	if err := os.Rename(filepath.Join(v.Dir(), "assets"), filepath.Join(v.Dir(), "offline")); err != nil {
+		t.Fatal(err)
+	}
+	probe("/readyz", 503)
+	probe("/healthz", 204)
+}

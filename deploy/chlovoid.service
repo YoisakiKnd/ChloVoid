@@ -1,0 +1,33 @@
+[Unit]
+Description=ChloVoid Markdown server
+After=network.target
+
+[Service]
+User=chlovoid
+Group=chlovoid
+StateDirectory=chlovoid
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/chlovoid
+Environment=CHLOVOID_TOKEN_FILE=/etc/chlovoid/token
+EnvironmentFile=-/etc/chlovoid/environment
+ExecStart=/usr/local/bin/chlovoid-server -listen 127.0.0.1:8080 -vault /var/lib/chlovoid/vault -state /var/lib/chlovoid/state
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=35s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+MemoryHigh=112M
+MemoryMax=128M
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

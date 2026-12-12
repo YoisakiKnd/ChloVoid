@@ -4,8 +4,9 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"io/fs"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -22,9 +23,13 @@ import (
 	"chlovoid/server/internal/storage"
 )
 
+var version = "1.0.0"
+
 func main() {
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
 	if err := run(); err != nil {
-		log.Fatal(err)
+		slog.Error("server failed", "error", err)
+		os.Exit(1)
 	}
 }
 
@@ -39,10 +44,38 @@ func run() error {
 	dir := flag.String("vault", "vault", "Markdown vault directory")
 	state := flag.String("state", ".chlovoid", "directory for the SQLite index")
 	zone := flag.String("timezone", "Asia/Shanghai", "IANA timezone used for daily memos")
+	showVersion := flag.Bool("version", false, "print build version and exit")
+	probe := flag.Bool("check", false, "probe the local /readyz endpoint and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(version)
+		return nil
+	}
+	if *probe {
+		client := http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{}}
+		res, err := client.Get("http://" + *listen + "/readyz")
+		if err != nil {
+			return err
+		}
+		defer res.Body.Close()
+		if res.StatusCode != 204 {
+			return errors.New("not ready")
+		}
+		return nil
+	}
 	token := strings.TrimSpace(os.Getenv("CHLOVOID_TOKEN"))
+	if secret := os.Getenv("CHLOVOID_TOKEN_FILE"); secret != "" {
+		data, err := os.ReadFile(secret)
+		if err != nil {
+			return err
+		}
+		token = strings.TrimSpace(string(data))
+	}
 	if token == "" {
 		return errors.New("set CHLOVOID_TOKEN to start the server")
+	}
+	if len(token) < 32 {
+		slog.Warn("short bearer token, provision at least 32 random bytes before deployment")
 	}
 	location, err := time.LoadLocation(*zone)
 	if err != nil {
@@ -53,6 +86,14 @@ func run() error {
 		return err
 	}
 	defer vault.Close()
+	lock, err := os.OpenFile(filepath.Join(vault.Dir(), ".chlovoid.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err = acquire(lock); err != nil {
+		return fmt.Errorf("vault already locked or lock unsupported: %w", err)
+	}
 	if err := os.MkdirAll(*state, 0700); err != nil {
 		return err
 	}
@@ -77,12 +118,12 @@ func run() error {
 	}
 	httpServer := &http.Server{
 		Addr: *listen, Handler: app.Routes(token, web),
-		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 40 * time.Second,
+		MaxHeaderBytes: 16 << 10, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 40 * time.Second,
 		WriteTimeout: 60 * time.Second, IdleTimeout: 90 * time.Second,
 	}
 	result := make(chan error, 1)
 	go func() {
-		log.Printf("ChloVoid listening on %s with vault %s", *listen, vault.Dir())
+		slog.Info("listening", "addr", *listen, "version", version)
 		result <- httpServer.ListenAndServe()
 	}()
 	select {

@@ -1,0 +1,11 @@
+**
+!server-go/
+!server-go/go.mod
+!server-go/go.sum
+!server-go/*.go
+!server-go/internal/
+!server-go/internal/**
+!server-go/cmd/
+!server-go/cmd/**
+!server-go/webdist/
+!server-go/webdist/**

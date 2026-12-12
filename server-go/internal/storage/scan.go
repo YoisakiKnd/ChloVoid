@@ -72,3 +72,13 @@ func (v *Vault) WalkMarkdown(visit func(string, fs.FileInfo) error) error {
 	}
 	return nil
 }
+
+func (v *Vault) Ready() bool {
+	for _, area := range []string{"projects", "blog", "memos", "assets"} {
+		info, err := v.root.Lstat(area)
+		if err != nil || !info.IsDir() {
+			return false
+		}
+	}
+	return true
+}

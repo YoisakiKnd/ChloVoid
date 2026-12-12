@@ -9,3 +9,7 @@
 /ios-swift/Frameworks/
 .DS_Store
 /ios-swift/**/xcuserdata/
+.env
+.env.*
+__pycache__/
+*.pyc

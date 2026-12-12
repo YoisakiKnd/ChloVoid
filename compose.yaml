@@ -1,0 +1,17 @@
+services:
+  chlovoid:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      CHLOVOID_TOKEN: ${CHLOVOID_TOKEN:?provide CHLOVOID_TOKEN}
+    volumes:
+      - chlovoid:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    stop_grace_period: 30s
+volumes:
+  chlovoid:
