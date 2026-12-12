@@ -2,14 +2,14 @@
 
 server:
 	mkdir -p bin
-	cd server-go && CGO_ENABLED=0 go build -trimpath -o ../bin/chlovoid-server ./cmd/server
+	cd server-go && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../bin/chlovoid-server ./cmd/server
 
 test-server:
 	cd server-go && CGO_ENABLED=0 go test ./...
 
 linux-arm64:
 	mkdir -p bin
-	cd server-go && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o ../bin/chlovoid-server-linux-arm64 ./cmd/server
+	cd server-go && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o ../bin/chlovoid-server-linux-arm64 ./cmd/server
 
 .PHONY: web bundle
 
@@ -38,3 +38,10 @@ test-desktop:
 
 smoke: bundle
 	npm --prefix web-ui run smoke
+
+.PHONY: recovery package
+recovery: server
+	python3 tests/recovery.py
+
+package: linux-arm64
+	cd bin && tar -czf chlovoid-server-linux-arm64.tar.gz chlovoid-server-linux-arm64

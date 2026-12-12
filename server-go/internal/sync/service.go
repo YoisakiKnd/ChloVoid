@@ -51,6 +51,13 @@ type Service struct {
 
 // Call mutations and index reconciliation under the same mutex.
 func (s Service) Note(op Operation) (Result, error) {
+	r, err := s.writeNote(op)
+	if err != nil {
+		return r, err
+	}
+	return r, s.Index.Update(s.Vault, op.Path, r.ConflictPath)
+}
+func (s Service) writeNote(op Operation) (Result, error) {
 	result := Result{ID: op.ID, Status: "ok"}
 	if err := storage.ValidateNotePath(op.Path); err != nil {
 		return result, err
@@ -130,6 +137,10 @@ func (s Service) Memo(memo storage.Memo, pending map[string]storage.Memo) (stora
 	if existing, ok := pending[memo.ID]; ok {
 		return existing, nil
 	}
+	day := "memos/" + memo.CreatedAt.In(s.Vault.Location).Format(time.DateOnly) + ".md"
+	if err := s.Index.CheckDay(s.Vault, day); err != nil {
+		return storage.Memo{}, err
+	}
 	existing, err := s.Index.Memo(memo.ID)
 	if err == nil {
 		return existing, nil
@@ -147,6 +158,9 @@ func (s Service) Memo(memo storage.Memo, pending map[string]storage.Memo) (stora
 	} else {
 		memo.CreatedAt = memo.CreatedAt.UTC().Truncate(time.Second)
 	}
+	if err := s.Index.Update(s.Vault, day); err != nil {
+		return storage.Memo{}, err
+	}
 	pending[memo.ID] = memo
 	return memo, nil
 }
@@ -155,9 +169,6 @@ func (s Service) Exchange(request Request) (Response, error) {
 	response := Response{Results: make([]Result, 0, len(request.Operations))}
 	if len(request.Operations) > 50 {
 		return response, fmt.Errorf("%w: up to 50 operations per exchange", storage.ErrInvalid)
-	}
-	if err := s.Index.Reconcile(s.Vault); err != nil {
-		return response, err
 	}
 	if _, err := s.Index.Changes(request.Cursor, 0); err != nil {
 		return response, err
@@ -169,11 +180,6 @@ func (s Service) Exchange(request Request) (Response, error) {
 			return response, err
 		}
 		response.Results = append(response.Results, result)
-	}
-	if len(request.Operations) > 0 {
-		if err := s.Index.Reconcile(s.Vault); err != nil {
-			return response, err
-		}
 	}
 	page, err := s.Index.Changes(request.Cursor, 64)
 	response.Page = page

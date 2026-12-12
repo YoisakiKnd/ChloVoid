@@ -224,7 +224,7 @@ func TestWatcherIndexesExternalNestedFiles(t *testing.T) {
 	h, app, vault := fixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if err := index.Watch(ctx, vault.Dir(), app.Refresh); err != nil {
+	if err := index.Watch(ctx, vault.Dir(), app.Refresh, app.RefreshFiles); err != nil {
 		t.Fatal(err)
 	}
 	folder := filepath.Join(vault.Dir(), "projects", "external")
@@ -257,4 +257,22 @@ func TestWatcherIndexesExternalNestedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor("orbit", false)
+}
+
+func TestInvalidAuthThrottledWithoutLockingOutOwner(t *testing.T) {
+	h, _, _ := fixture(t)
+	for n := 0; n < 15; n++ {
+		req := httptest.NewRequest("GET", "/api/notes/tree", nil)
+		req.Header.Add("Authorization", "Bearer test-bearer")
+		req.Header.Add("Authorization", "Bearer another")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != 401 && rec.Code != 429 {
+			t.Fatal(rec.Code)
+		}
+		if n == 14 && rec.Code != 429 {
+			t.Fatal("failed authentication was not throttled")
+		}
+	}
+	call(t, h, "GET", "/api/notes/tree", nil, 200)
 }

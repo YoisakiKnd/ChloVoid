@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io/fs"
 	"log"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -13,7 +12,7 @@ import (
 	"github.com/fsnotify/fsnotify"
 )
 
-func Watch(ctx context.Context, dir string, refresh func() error) error {
+func Watch(ctx context.Context, dir string, refresh func() error, partial ...func(...string) error) error {
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
 		return err
@@ -63,14 +62,28 @@ func Watch(ctx context.Context, dir string, refresh func() error) error {
 		timer := time.NewTimer(time.Hour)
 		timer.Stop()
 		defer timer.Stop()
-		poll := time.NewTicker(15 * time.Second)
+		poll := time.NewTicker(5 * time.Minute)
 		defer poll.Stop()
-		run := func() {
-			if err := addDirectories(); err != nil && !errors.Is(err, os.ErrNotExist) {
-				log.Printf("refresh vault watches: %v", err)
+		paths := map[string]bool{}
+		full := false
+		flush := func() {
+			var err error
+			if full || len(partial) == 0 {
+				if err = addDirectories(); err == nil {
+					err = refresh()
+				}
+			} else if len(paths) > 0 {
+				names := make([]string, 0, len(paths))
+				for name := range paths {
+					names = append(names, name)
+				}
+				err = partial[0](names...)
 			}
-			if err := refresh(); err != nil {
-				log.Printf("refresh vault index: %v", err)
+			clear(paths)
+			full = err != nil
+			if err != nil {
+				log.Printf("index refresh failed: %v", err)
+				timer.Reset(time.Second)
 			}
 		}
 		for {
@@ -81,23 +94,44 @@ func Watch(ctx context.Context, dir string, refresh func() error) error {
 				if !open {
 					return
 				}
-				if relative, err := filepath.Rel(dir, event.Name); err == nil &&
-					(relative == "projects" || relative == "blog" || relative == "memos" ||
-						strings.HasPrefix(relative, "projects"+string(filepath.Separator)) ||
-						strings.HasPrefix(relative, "blog"+string(filepath.Separator)) ||
-						strings.HasPrefix(relative, "memos"+string(filepath.Separator))) {
+				rel, err := filepath.Rel(dir, event.Name)
+				if err != nil {
+					continue
+				}
+				name := filepath.ToSlash(rel)
+				area, _, _ := strings.Cut(name, "/")
+				if area != "projects" && area != "blog" && area != "memos" {
+					continue
+				}
+				if strings.HasPrefix(filepath.Base(name), ".") {
+					continue
+				}
+				if !strings.HasSuffix(name, ".md") || len(paths) >= 512 {
+					if !event.Has(fsnotify.Create | fsnotify.Remove | fsnotify.Rename) {
+						continue
+					}
+					full = true
+				}
+				if !full && len(paths) == 0 {
 					timer.Reset(80 * time.Millisecond)
+				}
+				if full {
+					timer.Reset(80 * time.Millisecond)
+				} else {
+					paths[name] = true
 				}
 			case err, open := <-watcher.Errors:
 				if !open {
 					return
 				}
-				log.Printf("vault watcher: %v", err)
-				timer.Reset(80 * time.Millisecond)
+				log.Printf("watcher: %v", err)
+				full = true
+				timer.Reset(time.Second)
 			case <-timer.C:
-				run()
+				flush()
 			case <-poll.C:
-				run()
+				full = true
+				flush()
 			}
 		}
 	}()

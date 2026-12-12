@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -157,9 +158,12 @@ func (v *Vault) ReadNote(name string) (Note, error) {
 	if err != nil {
 		return Note{}, err
 	}
-	data, err := io.ReadAll(f)
+	data, err := io.ReadAll(io.LimitReader(f, MaxMarkdown+1))
 	if err != nil {
 		return Note{}, err
+	}
+	if len(data) > MaxMarkdown {
+		return Note{}, fmt.Errorf("%w: oversized Markdown", ErrInvalid)
 	}
 	if !utf8.Valid(data) {
 		return Note{}, fmt.Errorf("%w: note is not UTF-8", ErrInvalid)
@@ -223,7 +227,10 @@ func (v *Vault) DeleteNote(name string) error {
 	if err := v.noSymlinks(name); err != nil {
 		return err
 	}
-	return v.root.Remove(name)
+	if err := v.root.Remove(name); err != nil {
+		return err
+	}
+	return v.syncParent(name)
 }
 
 func (v *Vault) atomicWrite(name string, source io.Reader) error {
@@ -252,5 +259,20 @@ func (v *Vault) atomicWrite(name string, source io.Reader) error {
 	if err := errors.Join(writeErr, syncErr, file.Close()); err != nil {
 		return err
 	}
-	return v.root.Rename(temp, name)
+	if err := v.root.Rename(temp, name); err != nil {
+		return err
+	}
+	return v.syncParent(name)
+}
+
+func (v *Vault) syncParent(name string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	dir, err := v.root.Open(path.Dir(name))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }

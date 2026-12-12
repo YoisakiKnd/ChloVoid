@@ -26,6 +26,7 @@ import (
 )
 
 type API struct {
+	photoMu sync.Mutex
 	service vaultsync.Service
 	mu      sync.Mutex
 }
@@ -40,6 +41,12 @@ func (a *API) Refresh() error {
 	return a.refreshLocked()
 }
 
+func (a *API) RefreshFiles(names ...string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.service.Index.Update(a.service.Vault, names...)
+}
+
 func (a *API) refreshLocked() error { return a.service.Index.Reconcile(a.service.Vault) }
 
 func (a *API) Routes(token string, web fs.FS) *echo.Echo {
@@ -52,7 +59,10 @@ func (a *API) Routes(token string, web fs.FS) *echo.Echo {
 		}
 		code, message := http.StatusInternalServerError, "internal server error"
 		var httpErr *echo.HTTPError
+		var tooLarge *http.MaxBytesError
 		switch {
+		case errors.As(err, &tooLarge):
+			code, message = 413, "request too large"
 		case errors.As(err, &httpErr):
 			code = httpErr.Code
 			message = fmt.Sprint(httpErr.Message)
@@ -75,7 +85,7 @@ func (a *API) Routes(token string, web fs.FS) *echo.Echo {
 			return next(c)
 		}
 	})
-	group := e.Group("/api", bearer(token))
+	group := e.Group("/api", bearer(token), budget())
 	group.POST("/memos", a.postMemo)
 	group.GET("/memos", a.listMemos)
 	group.GET("/notes/tree", a.tree)
@@ -113,6 +123,7 @@ func contentPolicy(web fs.FS) string {
 }
 
 func bearer(token string) echo.MiddlewareFunc {
+	failures := bucket{burst: 12, rate: 1}
 	want := sha256.Sum256([]byte(token))
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
@@ -120,8 +131,11 @@ func bearer(token string) echo.MiddlewareFunc {
 			header := c.Request().Header.Get(echo.HeaderAuthorization)
 			scheme, credential, found := strings.Cut(header, " ")
 			got := sha256.Sum256([]byte(credential))
-			if !found || !strings.EqualFold(scheme, "Bearer") || credential == "" ||
+			if len(c.Request().Header.Values(echo.HeaderAuthorization)) != 1 || !found || !strings.EqualFold(scheme, "Bearer") || credential == "" ||
 				token == "" || subtle.ConstantTimeCompare(want[:], got[:]) != 1 {
+				if !failures.allow(time.Now()) {
+					return limited(c)
+				}
 				c.Response().Header().Set("WWW-Authenticate", "Bearer")
 				return echo.NewHTTPError(http.StatusUnauthorized, "bearer token required")
 			}
@@ -170,16 +184,12 @@ func (a *API) postMemo(c echo.Context) error {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if err := a.refreshLocked(); err != nil {
-		return err
-	}
+
 	stored, err := a.service.Memo(memo, make(map[string]storage.Memo))
 	if err != nil {
 		return err
 	}
-	if err := a.refreshLocked(); err != nil {
-		return err
-	}
+
 	return c.JSON(http.StatusOK, stored)
 }
 
@@ -218,7 +228,7 @@ type treeNode struct {
 func (a *API) tree(c echo.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	notes, err := a.service.Vault.Notes()
+	notes, err := a.service.Index.Summaries()
 	if err != nil {
 		return err
 	}
@@ -306,9 +316,7 @@ func (a *API) noteMutation(c echo.Context, kind string, input noteInput) error {
 	if err != nil {
 		return err
 	}
-	if err := a.refreshLocked(); err != nil {
-		return err
-	}
+
 	if result.Status == "conflict" {
 		return c.JSON(http.StatusConflict, result)
 	}
@@ -317,27 +325,25 @@ func (a *API) noteMutation(c echo.Context, kind string, input noteInput) error {
 
 func (a *API) upload(c echo.Context) error {
 	c.Request().Body = http.MaxBytesReader(c.Response(), c.Request().Body, storage.MaxAsset+(1<<16))
-	part, err := c.FormFile("file")
-	if c.Request().MultipartForm != nil {
-		defer c.Request().MultipartForm.RemoveAll()
-	}
+	reader, err := c.Request().MultipartReader()
 	if err != nil {
 		return badBody(err)
 	}
-	f, err := part.Open()
-	if err != nil {
-		return err
+	for {
+		part, err := reader.NextPart()
+		if err != nil {
+			return badBody(err)
+		}
+		if part.FormName() != "file" {
+			part.Close()
+			continue
+		}
+		name, err := a.service.Vault.StreamAsset(part)
+		if err != nil {
+			return err
+		}
+		return c.JSON(http.StatusCreated, echo.Map{"path": "../" + name})
 	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, storage.MaxAsset+1))
-	if err != nil {
-		return err
-	}
-	name, err := a.service.Vault.WriteAsset(data)
-	if err != nil {
-		return err
-	}
-	return c.JSON(http.StatusCreated, echo.Map{"path": "../" + name})
 }
 
 func (a *API) download(c echo.Context) error {
@@ -398,13 +404,9 @@ func (a *API) exchange(c echo.Context) error {
 }
 
 func (a *API) photo(c echo.Context) error {
-	data, err := io.ReadAll(io.LimitReader(c.Request().Body, storage.MaxAsset+1))
-	if err != nil {
-		return err
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if err = a.service.Vault.PutPhoto("assets/"+c.Param("*"), data); err != nil {
+	a.photoMu.Lock()
+	defer a.photoMu.Unlock()
+	if err := a.service.Vault.StreamPhoto("assets/"+c.Param("*"), c.Request().Body); err != nil {
 		return err
 	}
 	return c.NoContent(http.StatusNoContent)
@@ -455,7 +457,7 @@ func (a *API) move(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := a.refreshLocked(); err != nil {
+	if err := a.service.Index.Update(a.service.Vault, input.From, input.To); err != nil {
 		return err
 	}
 	return c.JSON(200, note)

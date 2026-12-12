@@ -61,7 +61,7 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go app.Maintenance(ctx)
-	if err := index.Watch(ctx, vault.Dir(), app.Refresh); err != nil {
+	if err := index.Watch(ctx, vault.Dir(), app.Refresh, app.RefreshFiles); err != nil {
 		return err
 	}
 	web, err := fs.Sub(server.Web, "webdist")

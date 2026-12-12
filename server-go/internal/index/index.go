@@ -10,7 +10,7 @@ import (
 	"unicode"
 
 	"chlovoid/server/internal/storage"
-	"github.com/google/uuid"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -45,11 +45,7 @@ func Open(filename string) (*Index, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema); err != nil {
-		db.Close()
-		return nil, err
-	}
-	if _, err := db.Exec("INSERT OR IGNORE INTO clock(singleton, epoch) VALUES (1, ?)", uuid.NewString()); err != nil {
+	if err := migrate(db); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -72,61 +68,6 @@ type entry struct {
 	payload any
 }
 
-func (i *Index) Reconcile(vault *storage.Vault) error {
-	notes, err := vault.Notes()
-	if err != nil {
-		return err
-	}
-	memos, err := vault.Memos()
-	if err != nil {
-		return err
-	}
-	tx, err := i.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	seen := make(map[[2]string]bool, len(notes)+len(memos))
-	for _, note := range notes {
-		item := entry{"note", note.Path, note.Path, note.Content, storage.Tags(note.Content, strings.HasPrefix(note.Path, "blog/")), note}
-		if err := update(tx, item); err != nil {
-			return err
-		}
-		seen[[2]string{item.kind, item.key}] = true
-	}
-	for _, memo := range memos {
-		item := entry{"memo", memo.ID, "", memo.Body, storage.Tags(memo.Body, false), memo}
-		if err := update(tx, item); err != nil {
-			return err
-		}
-		seen[[2]string{item.kind, item.key}] = true
-	}
-	rows, err := tx.Query("SELECT kind, key FROM entries WHERE payload IS NOT NULL ORDER BY key")
-	if err != nil {
-		return err
-	}
-	var deleted []entry
-	for rows.Next() {
-		var item entry
-		if err := rows.Scan(&item.kind, &item.key); err != nil {
-			rows.Close()
-			return err
-		}
-		if !seen[[2]string{item.kind, item.key}] {
-			deleted = append(deleted, item)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for _, item := range deleted {
-		if err := update(tx, item); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
-}
-
 func update(tx *sql.Tx, item entry) error {
 	var payload sql.NullString
 	if item.payload != nil {
@@ -138,7 +79,7 @@ func update(tx *sql.Tx, item entry) error {
 	}
 	var previous sql.NullString
 	err := tx.QueryRow("SELECT payload FROM entries WHERE kind=? AND key=?", item.kind, item.key).Scan(&previous)
-	if err == nil && previous == payload {
+	if (err == nil && previous == payload) || (errors.Is(err, sql.ErrNoRows) && !payload.Valid) {
 		return nil
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -290,6 +231,12 @@ func (i *Index) Changes(cursor string, limit int) (Page, error) {
 			page.Reset = true
 		}
 	}
+	if limit == 0 || revision == latest {
+		page.HasMore = revision < latest
+		page.Cursor = i.epoch + ":" + strconv.FormatInt(revision, 10)
+		return page, nil
+	}
+	bytes := 0
 	rows, err := i.db.Query("SELECT kind,key,payload,revision FROM entries WHERE revision>? ORDER BY revision LIMIT ?",
 		revision, limit+1)
 	if err != nil {
@@ -303,11 +250,12 @@ func (i *Index) Changes(cursor string, limit int) (Page, error) {
 		if err := rows.Scan(&change.Kind, &change.Key, &value, &offset); err != nil {
 			return page, err
 		}
-		if len(page.Changes) == limit {
+		if len(page.Changes) == limit || (bytes+len(value.String) > 4<<20 && len(page.Changes) > 0) {
 			page.HasMore = true
 			break
 		}
 		if value.Valid {
+			bytes += len(value.String)
 			change.Value = json.RawMessage(value.String)
 		}
 		page.Changes = append(page.Changes, change)
