@@ -30,6 +30,12 @@ final class VaultModel {
     @ObservationIgnored private var monitor: NWPathMonitor?
 
     func start() async {
+        #if DEBUG && targetEnvironment(simulator)
+        if let mode = ProcessInfo.processInfo.environment["CHLOVOID_CI_SYNC"] {
+            await SimulatorCheck.run(mode: mode)
+            return
+        }
+        #endif
         guard monitor == nil else { return }
         let monitor = NWPathMonitor()
         self.monitor = monitor
@@ -160,3 +166,44 @@ final class VaultModel {
         } catch { self.error = error.localizedDescription }
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+// Runs in a fresh simulator container. Never access user settings or the shared vault.
+private enum SimulatorCheck {
+    static func run(mode: String) async {
+        await Task.detached {
+            let folder = URL.documentsDirectory
+            let marker = folder.appending(path: mode == "offline" ? "offline.result" : "online.result")
+            let result: String
+            do {
+                let core = try Core.open(
+                    databasePath: folder.appending(path: "isolated-ci.sqlite").path,
+                    serverUrl: "http://127.0.0.1:18437", token: "simulator-fixture"
+                )
+                let file = "projects/simulator.md"
+                if mode == "offline" {
+                    let photo = try core.stagePhoto(jpeg: Data([255, 216, 255, 217]))
+                    _ = try core.appendMemo(body: "simulator-offline ![image](../\(photo))")
+                    _ = try core.saveNote(path: file, content: "durable", baseSha256: "")
+                    do {
+                        _ = try core.syncNow()
+                        throw CocoaError(.fileWriteUnknown)
+                    } catch CoreError.Offline { }
+                    guard try core.status().pending == 2 else { throw CocoaError(.fileReadCorruptFile) }
+                } else {
+                    guard try core.status().pending == 2,
+                          try core.note(path: file)?.content == "durable",
+                          try core.syncNow().pending == 0,
+                          try core.syncNow().pending == 0,
+                          try core.memos(before: nil, tag: nil, limit: 10).count == 1
+                    else { throw CocoaError(.fileReadCorruptFile) }
+                }
+                result = "passed"
+            } catch {
+                result = "failed \(error)"
+            }
+            try? result.write(to: marker, atomically: true, encoding: .utf8)
+        }.value
+    }
+}
+#endif
