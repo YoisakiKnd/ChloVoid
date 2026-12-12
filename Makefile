@@ -25,3 +25,16 @@ bundle: web
 test-core: server
 	cargo test --locked --manifest-path core-rust/Cargo.toml
 	CHLOVOID_SERVER="$(CURDIR)/bin/chlovoid-server" cargo test --locked --manifest-path core-rust/Cargo.toml --test offline_sync -- --ignored
+
+.PHONY: desktop test-desktop smoke
+
+desktop:
+	mkdir -p bin
+	cargo build --locked --manifest-path desktop-rust/Cargo.toml
+	cp desktop-rust/target/debug/chlovoid-desktop bin/chlovoid-desktop
+
+test-desktop:
+	cargo test --locked --manifest-path desktop-rust/Cargo.toml
+
+smoke: bundle
+	npm --prefix web-ui run smoke

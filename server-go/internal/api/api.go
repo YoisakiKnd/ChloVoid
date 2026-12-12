@@ -83,6 +83,8 @@ func (a *API) Routes(token string, web fs.FS) *echo.Echo {
 	group.POST("/move", a.move)
 	group.POST("/folders", a.folder)
 	group.GET("/links", a.links)
+	group.POST("/publish", a.publish)
+	group.POST("/assist", assist)
 	group.GET("/notes/*", a.getNote)
 	group.PUT("/notes/*", a.putNote)
 	group.DELETE("/notes/*", a.deleteNote)
@@ -107,7 +109,7 @@ func contentPolicy(web fs.FS) string {
 		hash := sha256.Sum256(script[1])
 		policy += " 'sha256-" + base64.StdEncoding.EncodeToString(hash[:]) + "'"
 	}
-	return policy + "; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+	return policy + "; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 }
 
 func bearer(token string) echo.MiddlewareFunc {
