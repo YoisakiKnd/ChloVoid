@@ -2,7 +2,9 @@ package storage
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"regexp"
@@ -44,4 +46,27 @@ func (v *Vault) OpenAsset(name string) (*os.File, error) {
 		return nil, err
 	}
 	return v.root.Open(name)
+}
+
+// PutPhoto preserves the offline URL and makes retries safe after a lost response.
+func (v *Vault) PutPhoto(name string, data []byte) error {
+	if !assetPath.MatchString(name) || !strings.HasSuffix(name, ".jpg") || http.DetectContentType(data) != "image/jpeg" || len(data) > MaxAsset {
+		return fmt.Errorf("%w: invalid photo", ErrInvalid)
+	}
+	f, err := v.OpenAsset(name)
+	if err == nil {
+		defer f.Close()
+		existing, err := io.ReadAll(io.LimitReader(f, MaxAsset+1))
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(existing, data) {
+			return fmt.Errorf("%w: attachment already exists", ErrInvalid)
+		}
+		return nil
+	}
+	if !os.IsNotExist(err) && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return v.atomicWrite(name, bytes.NewReader(data))
 }

@@ -41,6 +41,16 @@ final class ShareViewController: UIViewController {
                 sections.append(text)
             }
             for provider in item.attachments ?? [] {
+                if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                    let bytes: Data? = await withCheckedContinuation { continuation in
+                        provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in continuation.resume(returning: data) }
+                    }
+                    if let bytes, let jpeg = UIImage(data: bytes)?.jpegData(compressionQuality: 0.8),
+                       let config = try? ConnectionSettings.load(), let path = try? config.openCore(requireGroup: true).stagePhoto(jpeg: jpeg) {
+                        sections.append("![图片](../\(path))")
+                    } else { return "" }
+                    continue
+                }
                 for type in [UTType.url, .plainText] where provider.hasItemConformingToTypeIdentifier(type.identifier) {
                     if let value = await Self.loadText(from: provider, type: type) {
                         if !sections.contains(value) { sections.append(value) }
@@ -95,6 +105,7 @@ private struct ShareForm: View {
             }
             .task {
                 draft = await load()
+                if draft.isEmpty { error = "读取失败，请检查图片、服务器设置及共享权限。" }
                 loading = false
             }
         }

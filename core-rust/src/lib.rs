@@ -62,6 +62,49 @@ impl Core {
         }))
     }
 
+    pub fn stage_photo(&self, jpeg: Vec<u8>) -> Result<String> {
+        if !jpeg.starts_with(&[255, 216, 255]) || jpeg.len() > 20 << 20 {
+            return Err(invalid("expected JPEG up to 20 MiB"));
+        }
+        let path = format!(
+            "assets/{}/{}.jpg",
+            Utc::now().format("%Y-%m"),
+            Uuid::now_v7()
+        );
+        self.lock_database()?.execute(
+            "INSERT INTO photos VALUES(?1,?2,0)",
+            rusqlite::params![path, jpeg],
+        )?;
+        Ok(path)
+    }
+
+    pub fn read_photo(&self, path: String) -> Result<Vec<u8>> {
+        use rusqlite::OptionalExtension;
+        if !path.starts_with("assets/")
+            || path.contains("..")
+            || !path
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-./".contains(&b))
+        {
+            return Err(invalid("invalid asset path"));
+        }
+        let cached = self
+            .lock_database()?
+            .query_row("SELECT data FROM photos WHERE path=?1", [&path], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if let Some(data) = cached {
+            return Ok(data);
+        }
+        let data = self.remote.photo(&path, None)?;
+        self.lock_database()?.execute(
+            "INSERT OR IGNORE INTO photos VALUES(?1,?2,1)",
+            rusqlite::params![path, data],
+        )?;
+        Ok(data)
+    }
+
     pub fn append_memo(&self, body: String) -> Result<Memo> {
         validate_markdown(&body)?;
         if body.trim().is_empty() {
@@ -245,6 +288,22 @@ impl Core {
                 let database = self.lock_database()?;
                 (db::cursor(&database)?, db::batch(&database, ceiling)?)
             };
+            // Never upload images belonging only to an unsaved draft.
+            let batch =
+                serde_json::to_string(&operations).map_err(|_| invalid("invalid outbox"))?;
+            let paths = {
+                let db = self.lock_database()?;
+                let mut stmt =
+                    db.prepare("SELECT path FROM photos WHERE uploaded=0 AND instr(?1,path)>0")?;
+                stmt.query_map([batch], |r| r.get::<_, String>(0))?
+                    .collect::<std::result::Result<Vec<_>, _>>()?
+            };
+            for path in paths {
+                self.remote
+                    .photo(&path, Some(self.read_photo(path.clone())?))?;
+                self.lock_database()?
+                    .execute("UPDATE photos SET uploaded=1 WHERE path=?1", [path])?;
+            }
             let mut response = self.remote.exchange(&cursor, &operations)?;
             let outcomes = std::mem::take(&mut response.results);
             loop {

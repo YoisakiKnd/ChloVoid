@@ -10,7 +10,7 @@ struct ChloVoidApp: App {
 
     var body: some Scene {
         WindowGroup {
-            VaultTabs(vault: vault)
+            LockGate(vault: vault)
                 .task { await vault.start() }
                 .task(id: scenePhase) {
                     guard scenePhase == .active else { return }

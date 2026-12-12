@@ -56,6 +56,7 @@ pub(crate) fn open(path: &str, origin: &str) -> Result<Connection> {
             "this local cache is paired with a different server URL",
         ));
     }
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS photos(path TEXT PRIMARY KEY, data BLOB NOT NULL, uploaded INTEGER NOT NULL)")?;
     tx.commit()?;
     Ok(db)
 }

@@ -62,6 +62,7 @@ jobs:
             -derivedDataPath "$IOS_OUTPUT/SimulatorBuild" \
             ONLY_ACTIVE_ARCH=NO ARCHS=arm64 CODE_SIGNING_ALLOWED=NO
           test -d "$IOS_OUTPUT/SimulatorBuild/Build/Products/Debug-iphonesimulator/ChloVoid.app/PlugIns/ChloVoidShare.appex"
+          test -d "$IOS_OUTPUT/SimulatorBuild/Build/Products/Debug-iphonesimulator/ChloVoid.app/PlugIns/ChloVoidWidgets.appex"
 
       - name: Launch on an iOS 26 simulator
         run: |
@@ -94,6 +95,7 @@ jobs:
             -archivePath "$IOS_OUTPUT/ChloVoid.xcarchive" CODE_SIGNING_ALLOWED=NO
           device_app="$IOS_OUTPUT/ChloVoid.xcarchive/Products/Applications/ChloVoid.app"
           test -d "$device_app/PlugIns/ChloVoidShare.appex"
+          test -d "$device_app/PlugIns/ChloVoidWidgets.appex"
           mkdir -p "$IOS_OUTPUT/Payload"
           ditto "$device_app" "$IOS_OUTPUT/Payload/ChloVoid.app"
           ditto -c -k --keepParent "$IOS_OUTPUT/Payload" \

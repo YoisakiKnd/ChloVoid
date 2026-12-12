@@ -79,10 +79,15 @@ func (a *API) Routes(token string, web fs.FS) *echo.Echo {
 	group.POST("/memos", a.postMemo)
 	group.GET("/memos", a.listMemos)
 	group.GET("/notes/tree", a.tree)
+	group.GET("/history", a.history)
+	group.POST("/move", a.move)
+	group.POST("/folders", a.folder)
+	group.GET("/links", a.links)
 	group.GET("/notes/*", a.getNote)
 	group.PUT("/notes/*", a.putNote)
 	group.DELETE("/notes/*", a.deleteNote)
 	group.POST("/assets", a.upload)
+	group.PUT("/assets/*", a.photo)
 	group.GET("/assets/*", a.download)
 	group.GET("/search", a.search)
 	group.POST("/sync", a.exchange)
@@ -217,6 +222,16 @@ func (a *API) tree(c echo.Context) error {
 	}
 	roots := []*treeNode{{Name: "projects", Path: "projects", Type: "directory"}, {Name: "blog", Path: "blog", Type: "directory"}}
 	directories := map[string]*treeNode{"projects": roots[0], "blog": roots[1]}
+	dirs, err := a.service.Vault.Folders()
+	if err != nil {
+		return err
+	}
+	for _, folder := range dirs {
+		parent := directories[path.Dir(folder)]
+		dir := &treeNode{Name: path.Base(folder), Path: folder, Type: "directory"}
+		directories[folder] = dir
+		parent.Children = append(parent.Children, dir)
+	}
 	for _, note := range notes {
 		folder := ""
 		parts := strings.Split(note.Path, "/")
@@ -378,4 +393,92 @@ func (a *API) exchange(c echo.Context) error {
 		return err
 	}
 	return c.JSON(http.StatusOK, response)
+}
+
+func (a *API) photo(c echo.Context) error {
+	data, err := io.ReadAll(io.LimitReader(c.Request().Body, storage.MaxAsset+1))
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err = a.service.Vault.PutPhoto("assets/"+c.Param("*"), data); err != nil {
+		return err
+	}
+	return c.NoContent(http.StatusNoContent)
+}
+
+func (a *API) history(c echo.Context) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	items, err := a.service.Vault.History(c.QueryParam("path"), c.QueryParam("trash") == "1")
+	if err != nil {
+		return err
+	}
+	if id := c.QueryParam("id"); id != "" {
+		for _, item := range items {
+			if item.ID == id {
+				content, err := a.service.Vault.VersionContent(item)
+				if err != nil {
+					return err
+				}
+				return c.JSON(200, echo.Map{"content": content})
+			}
+		}
+		return fs.ErrNotExist
+	}
+	return c.JSON(200, items)
+}
+
+func (a *API) folder(c echo.Context) error {
+	var input struct{ Path string }
+	if err := decode(c, &input, 4096); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.service.Vault.CreateFolder(input.Path); err != nil {
+		return err
+	}
+	return c.JSON(201, echo.Map{"path": input.Path})
+}
+func (a *API) move(c echo.Context) error {
+	var input struct{ From, To, Base string }
+	if err := decode(c, &input, 8192); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	note, err := a.service.Vault.Move(input.From, input.To, input.Base)
+	if err != nil {
+		return err
+	}
+	if err := a.refreshLocked(); err != nil {
+		return err
+	}
+	return c.JSON(200, note)
+}
+
+var wiki = regexp.MustCompile("\\[\\[([^\\]\\n]+)\\]\\]")
+
+func (a *API) links(c echo.Context) error {
+	name := c.QueryParam("path")
+	if err := storage.ValidateNotePath(name); err != nil {
+		return err
+	}
+	notes, err := a.service.Vault.Notes()
+	if err != nil {
+		return err
+	}
+	result := []string{}
+	for _, n := range notes {
+		for _, match := range wiki.FindAllStringSubmatch(n.Content, -1) {
+			target := strings.TrimSuffix(strings.TrimSpace(match[1]), ".md") + ".md"
+			if target == name || target == path.Base(name) {
+				result = append(result, n.Path)
+				break
+			}
+		}
+	}
+	return c.JSON(200, result)
 }

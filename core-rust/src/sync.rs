@@ -99,3 +99,43 @@ fn network_error(error: reqwest::Error) -> CoreError {
         message: error.without_url().to_string(),
     }
 }
+
+impl Remote {
+    pub fn photo(&self, path: &str, bytes: Option<Vec<u8>>) -> Result<Vec<u8>> {
+        let url = self
+            .endpoint
+            .join(path)
+            .map_err(|_| invalid("invalid image URL"))?;
+        let upload = bytes.is_some();
+        let request = match bytes {
+            Some(data) => self
+                .client
+                .put(url)
+                .header(header::CONTENT_TYPE, "image/jpeg")
+                .body(data),
+            None => self.client.get(url),
+        };
+        let response = request
+            .header(header::AUTHORIZATION, self.credentials.clone())
+            .send()
+            .map_err(network_error)?;
+        if !response.status().is_success() {
+            return Err(CoreError::Http {
+                status: response.status().as_u16(),
+            });
+        }
+        if upload {
+            return Ok(vec![]);
+        }
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        response
+            .take((20 << 20) + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| invalid("incomplete image"))?;
+        if bytes.len() > 20 << 20 {
+            return Err(invalid("oversized image"));
+        }
+        Ok(bytes)
+    }
+}

@@ -1,0 +1,8 @@
+#include "Common.xcconfig"
+
+PRODUCT_NAME = ChloVoidWidgets
+PRODUCT_BUNDLE_IDENTIFIER = com.chlovoid.app.widgets
+INFOPLIST_FILE = Config/Widgets-Info.plist
+APPLICATION_EXTENSION_API_ONLY = YES
+SKIP_INSTALL = YES
+LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/Frameworks @executable_path/../../Frameworks

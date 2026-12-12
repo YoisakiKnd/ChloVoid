@@ -1,3 +1,4 @@
+import ActivityKit
 import ChloVoidCore
 import SwiftUI
 
@@ -9,6 +10,11 @@ struct VaultTabs: View {
     @State private var memoDraft = ""
     @State private var captureError: String?
     @State private var saving = false
+    @AppStorage("captureRequested") var requested = false
+    @AppStorage("accent") var customAccent = "薄荷"
+    @AppStorage("locked") var locked = false
+    @AppStorage("spotlight") var spotlight = false
+    private var draftURL: URL { Draft.url(vault.configuration?.address ?? "", "memo") }
 
     var body: some View {
         Group {
@@ -16,6 +22,7 @@ struct VaultTabs: View {
                 connectionPrompt
             } else if #available(iOS 26, *) {
                 tabs
+                    .tabBarMinimizeBehavior(.onScrollDown)
                     .tabViewBottomAccessory { captureAccessory }
             } else {
                 tabs
@@ -39,6 +46,16 @@ struct VaultTabs: View {
             }
         }
         .tint(accent)
+        .task(id: vault.notes.map(\.path) + [String(locked), String(spotlight)]) { await updateSpotlight(vault.notes) }
+        .onAppear { memoDraft = Draft.load(draftURL)?.body ?? "" }
+        .onChange(of: requested, initial: true) { _, value in
+            if value && vault.configuration != nil { requested = false; openComposer() }
+        }
+        .onChange(of: memoDraft) { _, value in
+            guard vault.configuration != nil else { return }
+            do { try Draft(name: "", base: "", body: value).store(draftURL) }
+            catch { captureError = error.localizedDescription }
+        }
         .sheet(isPresented: $settings) { ConnectionForm(vault: vault) }
         .sheet(isPresented: $composing) { composer }
         .alert("操作提示", isPresented: Binding(
@@ -52,7 +69,10 @@ struct VaultTabs: View {
     }
 
     private var accent: Color {
-        colorScheme == .dark ? .mint : Color(red: 0.15, green: 0.35, blue: 0.25)
+        if customAccent == "玫瑰" { return .pink }
+        if customAccent == "靛蓝" { return .indigo }
+        if customAccent == "橙色" { return .orange }
+        return colorScheme == .dark ? .mint : Color(red: 0.15, green: 0.35, blue: 0.25)
     }
 
     private var tabs: some View {
@@ -134,19 +154,38 @@ struct VaultTabs: View {
     }
 
     private func openComposer() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         captureError = nil
         composing = true
+    }
+
+    private var tools: some View {
+        HStack {
+            PhotoButton(vault: vault, source: $memoDraft).labelStyle(.iconOnly)
+            Dictate(text: $memoDraft)
+            Spacer()
+            Menu("心情", systemImage: "face.smiling") {
+                ForEach(["🙂", "🥰", "😐", "😢", "😠"], id: \.self) { mood in
+                    Button(mood) { memoDraft += " #心情\(mood)" }
+                }
+            }.labelStyle(.iconOnly)
+            Button("标签", systemImage: "number") { memoDraft += " #" }.labelStyle(.iconOnly)
+        }
     }
 
     private var composer: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
                 TextEditor(text: $memoDraft)
+                    .disabled(saving)
                     .accessibilityLabel("树洞正文")
                     .scrollContentBackground(.hidden)
                     .padding(10)
                     .background(Color(uiColor: .secondarySystemGroupedBackground),
                                 in: RoundedRectangle(cornerRadius: 16))
+                if #available(iOS 26, *) {
+                    GlassEffectContainer { tools.buttonStyle(.glass) }
+                } else { tools }
                 if let captureError {
                     Text(captureError).font(.footnote).foregroundStyle(.red)
                 }
@@ -165,6 +204,7 @@ struct VaultTabs: View {
                             defer { saving = false }
                             do {
                                 try await vault.capture(memoDraft)
+                                UINotificationFeedbackGenerator().notificationOccurred(.success)
                                 memoDraft = ""
                                 composing = false
                             } catch { captureError = error.localizedDescription }
@@ -190,7 +230,12 @@ private struct Timeline: View {
                     Text(markdown(memo.body))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
+                    Photos(vault: vault, bodyText: memo.body)
                 }
+                .contextMenu {
+                    Button("复制", systemImage: "doc.on.doc") { UIPasteboard.general.string = memo.body }
+                    ShareLink(item: memo.body)
+                } preview: { Text(memo.body).padding() }
                 .padding(.vertical, 7)
             }
             if vault.canLoadMoreMemos {
@@ -238,7 +283,7 @@ private struct NoteBrowser: View {
     }
 }
 
-private struct NoteEditor: View {
+struct NoteEditor: View {
     let vault: VaultModel
     let path: String?
     @Environment(\.dismiss) private var dismiss
@@ -249,6 +294,25 @@ private struct NoteEditor: View {
     @State private var busy = false
     @State private var error: String?
     @State private var deleting = false
+    @State private var ready = false
+    @State private var original: String?
+    @State private var restored = false
+    @State private var activity: Activity<Writing>?
+    private var draftURL: URL { Draft.url(vault.configuration?.address ?? "", path ?? "new") }
+    private func persist() {
+        guard ready && !busy else { return }
+        if source == original && path != nil {
+            try? FileManager.default.removeItem(at: draftURL)
+            return
+        }
+        do { try Draft(name: name, base: base, body: source).store(draftURL) }
+        catch { self.error = error.localizedDescription }
+    }
+
+    private func endWriting() {
+        if let activity { Task { await activity.end(nil, dismissalPolicy: .immediate) } }
+        activity = nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -258,6 +322,22 @@ private struct NoteEditor: View {
                     .autocorrectionDisabled()
                     .textFieldStyle(.roundedBorder)
             }
+            if restored {
+                HStack {
+                    Text("已恢复本机草稿").font(.footnote)
+                    Spacer()
+                    Button("放弃草稿", role: .destructive) {
+                        do {
+                            let saved = try path.flatMap { try vault.core?.note(path: $0) }
+                            source = saved?.content ?? ""
+                            base = saved?.sha256 ?? ""
+                            original = source
+                            restored = false
+                            try? FileManager.default.removeItem(at: draftURL)
+                        } catch { self.error = error.localizedDescription }
+                    }
+                }
+            }
             Picker("显示模式", selection: $preview) {
                 Text("源码").tag(false)
                 Text("预览").tag(true)
@@ -265,6 +345,7 @@ private struct NoteEditor: View {
             .pickerStyle(.segmented)
             if preview {
                 ScrollView {
+                    Photos(vault: vault, bodyText: source)
                     Text(markdown(source))
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -272,9 +353,21 @@ private struct NoteEditor: View {
             } else {
                 TextEditor(text: $source).accessibilityLabel("Markdown 源码")
             }
+            HStack {
+                PhotoButton(vault: vault, source: $source, depth: max(1, name.filter { $0 == "/" }.count))
+                Spacer()
+                Text("\(source.count) 字")
+                Button(activity == nil ? "开始计时" : "结束计时") {
+                    if activity != nil { endWriting(); return }
+                    do {
+                        activity = try Activity.request(attributes: Writing(start: Date()), content: .init(state: .init(count: source.count), staleDate: nil))
+                    } catch { self.error = error.localizedDescription }
+                }
+            }.font(.footnote)
             if let error { Text(error).font(.footnote).foregroundStyle(.red) }
         }
         .padding()
+        .disabled(busy || !ready)
         .navigationTitle(path?.split(separator: "/").last.map(String.init) ?? "新建笔记")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -288,7 +381,7 @@ private struct NoteEditor: View {
                 }
             }
             ToolbarItem(placement: .confirmationAction) {
-                Button("保存") { Task { await save() } }.disabled(busy)
+                Button("保存") { Task { await save() } }.disabled(busy || !ready)
             }
         }
         .confirmationDialog("删除这篇笔记？", isPresented: $deleting, titleVisibility: .visible) {
@@ -298,18 +391,35 @@ private struct NoteEditor: View {
                         try await vault.delete(
                             Note(path: name, sha256: base, updatedAt: "", content: source)
                         )
+                        try? FileManager.default.removeItem(at: draftURL)
                         dismiss()
                     } catch { self.error = error.localizedDescription }
                 }
             }
         }
+        .onChange(of: name) { _, _ in persist() }
+        .onChange(of: source) { _, _ in persist() }
+        .task(id: source) {
+            guard let activity else { return }
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled { await activity.update(.init(state: .init(count: source.count), staleDate: nil)) }
+        }
+        .onDisappear { endWriting() }
         .task(id: path) {
-            guard let path else { return }
+            if let d = Draft.load(draftURL) {
+                restored = true
+                name = d.name; source = d.body; base = d.base
+                ready = true
+                return
+            }
+            guard let path else { ready = true; return }
             do {
                 guard let note = try vault.core?.note(path: path) else { return }
                 name = note.path
+                original = note.content
                 source = note.content
                 base = note.sha256
+                ready = true
             } catch { self.error = error.localizedDescription }
         }
     }
@@ -322,8 +432,12 @@ private struct NoteEditor: View {
         let file = trimmed.hasSuffix(".md") ? trimmed : trimmed + ".md"
         do {
             let note = try await vault.save(Note(path: file, sha256: base, updatedAt: "", content: source))
+            restored = false
+            original = note.content
             name = note.path
             base = note.sha256
+            try? FileManager.default.removeItem(at: draftURL)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
             if path == nil { dismiss() }
         } catch { self.error = error.localizedDescription }
     }
@@ -337,6 +451,7 @@ private struct SearchAndSettings: View {
 
     var body: some View {
         List {
+            Preferences(vault: vault)
             Section("同步") {
                 Button("服务器设置", systemImage: "gearshape") { settings = true }
                 Button("立即同步", systemImage: "arrow.triangle.2.circlepath") {

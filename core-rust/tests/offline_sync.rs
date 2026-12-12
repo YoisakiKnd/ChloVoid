@@ -175,3 +175,26 @@ fn sync_to_go_after_offline_restart_and_preserve_conflicts() {
     assert_eq!(peer.sync_now().unwrap().pending, 0);
     assert_eq!(peer.memos(None, None, 100).unwrap().len(), 70);
 }
+
+#[test]
+#[ignore = "needs Go"]
+fn photos_wait_for_saved_memo() {
+    let binary: PathBuf = env::var_os("CHLOVOID_SERVER").unwrap().into();
+    let dir = TempDir::new().unwrap();
+    let addr = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let url = format!("http://{addr}");
+    let a = core(&dir, "a", &url);
+    let bytes = vec![255, 216, 255, 1];
+    let photo = a.stage_photo(bytes.clone()).unwrap();
+    let draft = a.stage_photo(bytes.clone()).unwrap();
+    a.append_memo(format!("![img](../{photo})")).unwrap();
+    drop(a);
+    let _server = Server::start(&binary, dir.path(), addr);
+    core(&dir, "a", &url).sync_now().unwrap();
+    let b = core(&dir, "b", &url);
+    assert_eq!(b.read_photo(photo).unwrap(), bytes);
+    assert!(b.read_photo(draft).is_err());
+}

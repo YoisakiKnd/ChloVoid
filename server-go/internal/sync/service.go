@@ -71,6 +71,9 @@ func (s Service) Note(op Operation) (Result, error) {
 			result.Note = &current
 			return result, nil
 		}
+		if err := s.Vault.Snapshot(current, true); err != nil {
+			return result, err
+		}
 		return result, s.Vault.DeleteNote(op.Path)
 	}
 	if op.Content == nil {
@@ -84,6 +87,9 @@ func (s Service) Note(op Operation) (Result, error) {
 		return result, nil
 	}
 	if current.SHA256 == op.BaseSHA256 {
+		if err := s.Vault.Snapshot(current, false); err != nil {
+			return result, err
+		}
 		note, err := s.Vault.WriteNote(op.Path, *op.Content)
 		result.Note = &note
 		return result, err
