@@ -1,13 +1,17 @@
 package index
 
 import (
+	"bytes"
+	"compress/gzip"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"chlovoid/server/internal/storage"
 
@@ -35,8 +39,8 @@ CREATE TABLE IF NOT EXISTS entries (
   UNIQUE(kind, key)
 );
 CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, request TEXT NOT NULL, result TEXT NOT NULL);
-CREATE VIRTUAL TABLE IF NOT EXISTS search_text USING fts5(title, body, tags, tokenize='unicode61');
-CREATE VIRTUAL TABLE IF NOT EXISTS search_trigram USING fts5(title, body, tags, tokenize='trigram');
+CREATE VIRTUAL TABLE IF NOT EXISTS search_text USING fts5(title, body, tags, tokenize='unicode61',content='',contentless_delete=1);
+CREATE VIRTUAL TABLE IF NOT EXISTS search_trigram USING fts5(title, body, tags, tokenize='trigram',content='',contentless_delete=1);
 `
 
 func Open(filename string) (*Index, error) {
@@ -169,9 +173,13 @@ substr(json_extract(e.payload,'$.body'),1,200),'') FROM entries e WHERE payload 
 			if strings.ContainsFunc(term, func(r rune) bool {
 				return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
 			}) {
-				querySQL += ` AND (id IN (SELECT rowid FROM search_trigram WHERE search_trigram MATCH ?)
-OR instr(LOWER(payload),LOWER(?))>0 OR instr(LOWER(tags),LOWER(?))>0)`
-				args = append(args, phrase, term, term)
+				if utf8.RuneCountInString(term) < 3 {
+					querySQL += " AND (instr(LOWER(payload),LOWER(?))>0 OR instr(LOWER(tags),LOWER(?))>0)"
+					args = append(args, term, term)
+				} else {
+					querySQL += " AND id IN (SELECT rowid FROM search_trigram WHERE search_trigram MATCH ?)"
+					args = append(args, phrase)
+				}
 			} else {
 				querySQL += ` AND id IN (SELECT rowid FROM search_text WHERE search_text MATCH ?)`
 				args = append(args, phrase+"*")
@@ -279,8 +287,22 @@ func (i *Index) Receipt(id, request string) (json.RawMessage, error) {
 	if err == nil && previous != request {
 		return nil, fmt.Errorf("%w: operation ID already used for another request", storage.ErrInvalid)
 	}
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > 2 && data[0] == 0x1f && data[1] == 0x8b {
+		r, err := gzip.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return nil, err
+		}
+		defer r.Close()
+		data, err = io.ReadAll(io.LimitReader(r, 16<<20))
+		if err != nil {
+			return nil, err
+		}
+	}
 	result = data
-	return result, err
+	return result, nil
 }
 
 func (i *Index) SaveReceipt(id, request string, result any) error {
@@ -288,10 +310,47 @@ func (i *Index) SaveReceipt(id, request string, result any) error {
 	if err != nil {
 		return err
 	}
-	_, err = i.db.Exec("INSERT INTO receipts(id,request,result) VALUES(?,?,?)", id, request, string(data))
+	data = packReceipt(data)
+	_, err = i.db.Exec("INSERT INTO receipts(id,request,result) VALUES(?,?,?)", id, request, data)
 	return err
 }
 
 func NormalizeTag(tag string) string {
 	return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(tag), "#"))
+}
+
+// A lost ACK can be retried even after months offline. Remove redundant bytes,
+// not the operation IDs that prevent old requests from replaying as new edits.
+func packReceipt(raw []byte) []byte {
+	if len(raw) < 1024 {
+		return raw
+	}
+	var buf bytes.Buffer
+	w, _ := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	_, _ = w.Write(raw)
+	_ = w.Close()
+	if buf.Len() < len(raw) {
+		return buf.Bytes()
+	}
+	return raw
+}
+
+func (i *Index) CompactReceipts() error {
+	// Legacy results use TEXT, current results use BLOB. Migrate a bounded
+	// number per maintenance run so the writer is never held for a full sweep.
+	for range 32 {
+		var id string
+		var raw []byte
+		err := i.db.QueryRow("SELECT id,result FROM receipts WHERE typeof(result)='text' LIMIT 1").Scan(&id, &raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := i.db.Exec("UPDATE receipts SET result=? WHERE id=?", packReceipt(raw), id); err != nil {
+			return err
+		}
+	}
+	return nil
 }

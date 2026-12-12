@@ -57,6 +57,7 @@ func commit(ctx context.Context, dir string, push bool, paths ...string) error {
 }
 
 func (a *API) Maintenance(ctx context.Context) {
+	historyAge, _ := time.ParseDuration(os.Getenv("CHLOVOID_HISTORY_RETENTION"))
 	interval, err := time.ParseDuration(os.Getenv("CHLOVOID_BACKUP_INTERVAL"))
 	backup := err == nil && interval >= time.Minute
 	if !backup {
@@ -71,6 +72,12 @@ func (a *API) Maintenance(ctx context.Context) {
 		case <-timer.C:
 			a.mu.Lock()
 			_, err := a.service.Vault.History("", true)
+			if err == nil && historyAge >= 24*time.Hour {
+				err = a.service.Vault.PruneVersions(time.Now().Add(-historyAge))
+			}
+			if err == nil {
+				err = a.service.Index.CompactReceipts()
+			}
 			a.mu.Unlock()
 			if err != nil {
 				log.Print("trash cleanup: ", err)

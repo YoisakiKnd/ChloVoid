@@ -28,14 +28,14 @@ class Instance:
         self.proc = subprocess.Popen([SERVER, "-listen", listen, "-vault", root / "vault",
                                       "-state", root / "state"],
                                      env={**os.environ, "CHLOVOID_TOKEN": self.token})
-        for _ in range(200):
+        for _ in range(3000):
             try:
                 self.call("memos")
                 return
             except URLError:
                 if self.proc.poll() is not None:
                     raise
-                time.sleep(.05)
+                time.sleep(.01)
         self.stop()
         raise TimeoutError("server startup")
 

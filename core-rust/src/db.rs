@@ -36,7 +36,7 @@ PRAGMA user_version=1;";
 pub(crate) fn open(path: &str, origin: &str) -> Result<Connection> {
     let mut db = Connection::open(path)?;
     db.busy_timeout(Duration::from_secs(5))?;
-    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
+    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA cache_size=-2048; PRAGMA wal_autocheckpoint=512;")?;
     let version: u32 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version > 1 {
         return Err(storage_error(
@@ -235,14 +235,31 @@ pub(crate) fn note(db: &Connection, path: &str) -> Result<Option<Note>> {
     json.as_deref().map(from_db).transpose()
 }
 
-pub(crate) fn notes(db: &Connection) -> Result<Vec<Note>> {
-    let mut current = BTreeMap::new();
-    let mut statement = db.prepare("SELECT data FROM notes")?;
-    for row in statement.query_map([], |r| r.get::<_, String>(0))? {
-        let note: Note = from_db(&row?)?;
-        current.insert(note.path.clone(), note);
+// Fetch one body at a time, overlaying unsent writes without holding the entire vault.
+pub(crate) fn scan_notes(db: &Connection, mut visit: impl FnMut(Note) -> bool) -> Result<()> {
+    let mut statement=db.prepare("SELECT path FROM notes UNION SELECT target FROM sync_outbox WHERE target LIKE '_%/%' ORDER BY 1")?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let path: String = row.get(0)?;
+        if let Some(item) = note(db, &path)? {
+            if !visit(item) {
+                break;
+            }
+        }
     }
-    overlay_notes(db, current)
+    Ok(())
+}
+
+// Only acknowledged photos are expendable. Local-only originals and unsent
+// drafts must never be evicted, even if the cache is over budget.
+pub(crate) fn trim_photos(db: &Connection, budget: i64) -> Result<()> {
+    db.execute(
+        "DELETE FROM photos WHERE uploaded=1 AND rowid IN (
+ SELECT id FROM (SELECT rowid AS id, sum(length(data)) OVER (ORDER BY rowid DESC) AS total
+ FROM photos WHERE uploaded=1) WHERE total>?1)",
+        [budget],
+    )?;
+    Ok(())
 }
 
 pub(crate) fn note_summaries(db: &Connection) -> Result<Vec<NoteSummary>> {
@@ -338,4 +355,24 @@ pub(crate) fn issues(db: &Connection) -> Result<Vec<SyncIssue>> {
 pub(crate) fn dismiss_issue(db: &Connection, operation_id: &str) -> Result<()> {
     db.execute("DELETE FROM sync_issues WHERE id=?1", [operation_id])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trimming_only_removes_uploaded_images() {
+        let db = open(":memory:", "http://127.0.0.1").unwrap();
+        db.execute_batch("INSERT INTO photos VALUES('draft',zeroblob(30),0),('old',zeroblob(20),1),('new',zeroblob(20),1)").unwrap();
+        trim_photos(&db, 25).unwrap();
+        let remaining: String = db
+            .query_row(
+                "SELECT group_concat(path,',') FROM (SELECT path FROM photos ORDER BY path)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, "draft,new");
+    }
 }

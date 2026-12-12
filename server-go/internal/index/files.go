@@ -19,13 +19,13 @@ func migrate(db *sql.DB) error {
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 1 {
+	if version > 2 {
 		return fmt.Errorf("unsupported index version %d", version)
 	}
-	if _, err := db.Exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA cache_size=-2048; PRAGMA wal_autocheckpoint=512"); err != nil {
+	if _, err := db.Exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA cache_size=-1536; PRAGMA wal_autocheckpoint=512"); err != nil {
 		return err
 	}
-	if version == 1 {
+	if version == 2 {
 		return nil
 	}
 	tx, err := db.Begin()
@@ -33,10 +33,10 @@ func migrate(db *sql.DB) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.Exec("DROP TABLE IF EXISTS search_text; DROP TABLE IF EXISTS search_trigram; DROP TABLE IF EXISTS entries; DROP TABLE IF EXISTS clock;" + schema +
+	if _, err = tx.Exec("DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS day_ids; DROP TABLE IF EXISTS search_text; DROP TABLE IF EXISTS search_trigram; DROP TABLE IF EXISTS entries; DROP TABLE IF EXISTS clock;" + schema +
 		"CREATE TABLE files(path TEXT PRIMARY KEY,modified INTEGER NOT NULL,size INTEGER NOT NULL,hash TEXT NOT NULL);" +
 		"CREATE TABLE day_ids(day TEXT NOT NULL,id TEXT PRIMARY KEY); CREATE INDEX day_lookup ON day_ids(day);" +
-		"CREATE INDEX live_memos ON entries(key DESC) WHERE kind='memo' AND payload IS NOT NULL; PRAGMA user_version=1;"); err != nil {
+		"CREATE INDEX live_memos ON entries(key DESC) WHERE kind='memo' AND payload IS NOT NULL; PRAGMA user_version=2;"); err != nil {
 		return err
 	}
 	if _, err = tx.Exec("INSERT INTO clock(singleton,epoch) VALUES(1,?)", uuid.NewString()); err != nil {

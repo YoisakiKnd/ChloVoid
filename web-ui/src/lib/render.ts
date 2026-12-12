@@ -1,5 +1,5 @@
 import DOMPurify from 'dompurify';
-import 'katex/dist/katex.min.css';
+
 import 'highlight.js/styles/github.css';
 
 let diagram = 0;
@@ -23,7 +23,7 @@ export async function enrich(host: HTMLElement, signal: AbortSignal, wiki?: (nam
         b.onclick = () => wiki(m[1]);
         parts.append(b);
       } else if (!m[1]) {
-        const { default: katex } = await import('katex');
+        const [{ default: katex }] = await Promise.all([import('katex'), import('katex/dist/katex.min.css')]);
         if (signal.aborted) return;
         const math = document.createElement('span');
         katex.render(m[2] ?? m[3], math, {

@@ -15,7 +15,7 @@ linux-arm64:
 
 web:
 	cd web-ui && npm run build
-	rsync -a --delete web-ui/build/ server-go/webdist/
+	cd web-ui && node pack.mjs
 
 bundle: web
 	$(MAKE) server
@@ -30,8 +30,8 @@ test-core: server
 
 desktop:
 	mkdir -p bin
-	cargo build --locked --manifest-path desktop-rust/Cargo.toml
-	cp desktop-rust/target/debug/chlovoid-desktop bin/chlovoid-desktop
+	cargo build --release --locked --manifest-path desktop-rust/Cargo.toml
+	cp desktop-rust/target/release/chlovoid-desktop bin/chlovoid-desktop
 
 test-desktop:
 	cargo test --locked --manifest-path desktop-rust/Cargo.toml
@@ -45,3 +45,7 @@ recovery: server
 
 package: linux-arm64
 	cd bin && tar -czf chlovoid-server-linux-arm64.tar.gz chlovoid-server-linux-arm64
+
+.PHONY: bench
+bench: server
+	python3 -B tests/sizing.py

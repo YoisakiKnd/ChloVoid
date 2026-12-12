@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -28,6 +29,12 @@ func main() {
 }
 
 func run() error {
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(64 << 20)
+	}
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(70)
+	}
 	listen := flag.String("listen", "127.0.0.1:8080", "HTTP listen address")
 	dir := flag.String("vault", "vault", "Markdown vault directory")
 	state := flag.String("state", ".chlovoid", "directory for the SQLite index")

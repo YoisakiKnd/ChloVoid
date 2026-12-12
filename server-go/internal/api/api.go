@@ -104,7 +104,7 @@ func (a *API) Routes(token string, web fs.FS) *echo.Echo {
 	group.GET("/search", a.search)
 	group.POST("/sync", a.exchange)
 	e.GET("/", echo.WrapHandler(http.FileServer(http.FS(web))))
-	e.GET("/_app/*", echo.WrapHandler(http.FileServer(http.FS(web))))
+	e.GET("/_app/*", staticAssets(web))
 	e.GET("/favicon.svg", echo.WrapHandler(http.FileServer(http.FS(web))))
 	return e
 }

@@ -98,10 +98,12 @@ impl Core {
             return Ok(data);
         }
         let data = self.remote.photo(&path, None)?;
-        self.lock_database()?.execute(
+        let db = self.lock_database()?;
+        db.execute(
             "INSERT OR IGNORE INTO photos VALUES(?1,?2,1)",
             rusqlite::params![path, data],
         )?;
+        db::trim_photos(&db, 128 << 20)?;
         Ok(data)
     }
 
@@ -219,7 +221,7 @@ impl Core {
         if results.len() == limit {
             return Ok(results);
         }
-        for note in db::notes(&database)? {
+        db::scan_notes(&database, |note| {
             if matches(&note.path, &note.content) {
                 results.push(SearchHit {
                     kind: "note".into(),
@@ -227,10 +229,8 @@ impl Core {
                     snippet: note.content.chars().take(200).collect(),
                 });
             }
-            if results.len() == limit {
-                break;
-            }
-        }
+            results.len() < limit
+        })?;
         Ok(results)
     }
 
@@ -261,6 +261,8 @@ impl Core {
                 .lock()
                 .map_err(|_| storage_error("sync lock poisoned"))?;
             self.exchange_pending()?;
+            let db = self.lock_database()?;
+            db::trim_photos(&db, 128 << 20)?;
         }
         self.status()
     }

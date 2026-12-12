@@ -1,6 +1,6 @@
 [package]
 name = "chlovoid-core"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 
 [lib]
@@ -27,3 +27,9 @@ uuid = { version = "1", features = ["v7"] }
 
 [dev-dependencies]
 tempfile = "3"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

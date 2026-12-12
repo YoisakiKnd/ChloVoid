@@ -156,3 +156,44 @@ func (v *Vault) Move(from, to, base string) (Note, error) {
 	}
 	return result, v.DeleteNote(from)
 }
+
+// PruneVersions is opt-in. Never follow links or remove anything outside the
+// timestamped snapshot namespace. Leave the newest snapshot of each note.
+func (v *Vault) PruneVersions(before time.Time) error {
+	const root = ".history/versions"
+	var versions []string
+	err := fs.WalkDir(v.root.FS(), root, func(name string, entry fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if entry.Type().IsRegular() {
+			versions = append(versions, name)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	slices.Reverse(versions)
+	seen := map[string]bool{}
+	for _, name := range versions {
+		raw, original, ok := strings.Cut(strings.TrimPrefix(name, root+"/"), "/")
+		if !ok || ValidateID(raw) != nil || ValidateNotePath(original) != nil {
+			continue
+		}
+		when := time.Unix(uuid.MustParse(raw).Time().UnixTime())
+		if seen[original] && when.Before(before) {
+			if err := v.noSymlinks(name); err != nil {
+				return err
+			}
+			if err := v.root.Remove(name); err != nil {
+				return err
+			}
+		}
+		seen[original] = true
+	}
+	return nil
+}

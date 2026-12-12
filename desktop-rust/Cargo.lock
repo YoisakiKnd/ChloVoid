@@ -437,7 +437,7 @@ dependencies = [
 
 [[package]]
 name = "chlovoid-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "reqwest",
@@ -452,7 +452,7 @@ dependencies = [
 
 [[package]]
 name = "chlovoid-desktop"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "chlovoid-core",
  "chrono",
